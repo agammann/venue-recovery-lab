@@ -1,94 +1,119 @@
-# Venue Recovery Lab
+# Venue recovery checks
 
-[![Recovery drills](https://github.com/agammann/venue-recovery-lab/actions/workflows/recovery.yml/badge.svg?branch=main)](https://github.com/agammann/venue-recovery-lab/actions/workflows/recovery.yml)
+[![Recovery checks](https://github.com/agammann/venue-recovery-lab/actions/workflows/recovery.yml/badge.svg?branch=main)](https://github.com/agammann/venue-recovery-lab/actions/workflows/recovery.yml)
 
-A backup can be corrupt. A snapshot task can finish while the VM still has the wrong settings. These two independent drills check the state **after** recovery and show what to do when it differs from the target.
-
-| Pick a drill | What went wrong | What counts as recovery |
+| Task | What you need | Result |
 | --- | --- | --- |
-| [Schedule restore](#schedule-restore) · PowerShell | Curtain time changed from 20:00 to 03:00. | The file matches its original SHA-256 hash and both show cues are correct. |
-| [VM rollback](#vm-rollback) · Go | A resize doubled CPU and memory. | Both values match the baseline. The snapshot and temporary VM are gone. |
+| [Verify or recover a file](#recover-your-own-file) | PowerShell 7.4+, a backup and a trusted SHA-256 | Check the backup or write a verified copy to a new path. |
+| [Check a VM after recovery](#check-a-vm-after-recovery) | Go 1.25+, read access to vCenter and the VM’s inventory path | Capture a baseline and find configuration changes after a restore. |
 
-**Preview without installing anything** · [Recorded VM result](vsphere/example.json) · [Windows and Linux runs](https://github.com/agammann/venue-recovery-lab/actions/workflows/recovery.yml)
+[Download the ZIP](https://github.com/agammann/venue-recovery-lab/archive/refs/heads/main.zip) and extract it, or clone the repository. Start in the folder containing `windows` and `vsphere`. The two tools run independently.
 
-## Get the lab
+## Try a file restore
 
-```sh
-git clone https://github.com/agammann/venue-recovery-lab.git
-cd venue-recovery-lab
-```
+The repository includes [16 Spokane Arena concert listings](data/events.csv) from the district’s [2015 Year End Report](https://www.spokanepfd.org/documents/2015yer.pdf#page=22). This is a historical calendar. The [source notes](data/README.md) explain how to reproduce the file.
 
-You can also [download the ZIP](https://github.com/agammann/venue-recovery-lab/archive/refs/heads/main.zip) and extract it. Run the commands below from the folder containing `windows` and `vsphere`. Each drill needs only its own runtime.
-
-## Schedule restore
-
-Use **PowerShell 7** (`pwsh`) with a writable temporary directory. The script creates a fictional *Harbor Lights* schedule and a backup in a new folder. It only modifies its own temporary files.
-
-### Run the checks
+In PowerShell 7.4 or later, run the following commands from the project root.
 
 ```powershell
-pwsh -NoProfile -File ./windows/Test-RestoreDrill.ps1
+$hash = ((Get-Content -LiteralPath ./data/events.csv.sha256 -Raw) -split '\s+')[0]
+$target = Join-Path ([IO.Path]::GetTempPath()) ("concerts-" + [guid]::NewGuid() + ".csv")
+pwsh -NoProfile -File ./windows/Restore-VenueFile.ps1 -Backup ./data/events.csv -ExpectedSha256 $hash -Destination $target
+if ($LASTEXITCODE -ne 0) { throw 'Recovery failed' }
+Get-FileHash -LiteralPath $target -Algorithm SHA256
+Import-Csv -LiteralPath $target | Format-Table
 ```
 
-Expect `{"status":"passed","cases":3}`. The [tests](windows/Test-RestoreDrill.ps1) cover a valid backup, a corrupted backup and a failure while parsing the restored file.
+The recovered copy stays at `$target`. Its digest should match `$hash`. A checksum shipped alongside a file can detect accidental damage. Anyone able to edit both could replace both.
 
-### Inspect a successful restore
+## Recover your own file
+
+Record the SHA-256 when you know the **original** is good and keep it separately from the backup. For example, run `(Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash` before archiving a schedule or ticketing export. If the original is already unavailable, use a trusted backup catalog. Hashing a suspect copy and using that same hash as the expected value cannot detect earlier damage.
 
 ```powershell
-$run = pwsh -NoProfile -File ./windows/Invoke-RestoreDrill.ps1 | ConvertFrom-Json
-$run | Select-Object status, event, cues, backupVerified, restored
-$run.finalHash -eq $run.originalHash
+$backup = Read-Host 'Path to the backup file'
+$hash = Read-Host 'SHA-256 from the trusted record'
+pwsh -NoProfile -File ./windows/Restore-VenueFile.ps1 -Backup $backup -ExpectedSha256 $hash
+if ($LASTEXITCODE -ne 0) { throw 'Choose another backup or check the trusted hash' }
+
+$target = Read-Host 'New filename in an existing private directory'
+pwsh -NoProfile -File ./windows/Restore-VenueFile.ps1 -Backup $backup -ExpectedSha256 $hash -Destination $target
 ```
 
-Look for `restored`, the event *Harbor Lights*, and the cues `19:00 Doors` and `20:00 Curtain`. Both flags and the last comparison should be `True`.
+The [file tool](windows/Restore-VenueFile.ps1) checks the source, verifies a staged copy in the destination directory, moves it into place without overwriting existing files, and verifies the final file. Use a regular file as the backup and a private directory you control outside the checkout as the destination. The tool rejects symbolic links and reparse points as backup files. If the final check fails after publication, it leaves the new file for inspection. Inspect the recovered file with its application before returning it to service. The check covers file contents only. It cannot recover permissions, prove a database is consistent or replace an off-site backup.
 
-The [script](windows/Invoke-RestoreDrill.ps1) hashes the original file before changing it. It checks the backup and a staged copy, replaces the schedule, then reads the file again. It reports success only after checking the hash, event, cue order and cleanup.
-
-### Try a corrupt backup
-
-This command deliberately returns **exit 1**. The drill should refuse to replace the schedule.
-
-```powershell
-$bad = pwsh -NoProfile -File ./windows/Invoke-RestoreDrill.ps1 -CorruptBackup | ConvertFrom-Json
-$LASTEXITCODE
-$bad | Select-Object status, backupVerified, restored
-$bad.finalHash -eq $bad.driftHash
-```
-
-A status of `rejected` with both flags set to `False` is correct here. The final comparison should be `True` because the live file still contains the changed schedule. The operator would need another verified copy.
-
-| Exit from `Invoke-RestoreDrill.ps1` | Interpretation |
+| Exit | Meaning |
 | ---: | --- |
-| 0 | The restored bytes and schedule match the original. |
-| 1 | The deliberately corrupted backup was rejected. The schedule still needs recovery. |
-| 2 | An unexpected check, file operation or cleanup failed. Treat the restore as unconfirmed. Check temporary folder access and rerun the three tests. |
+| 0 | Verification or recovery succeeded. |
+| 1 | Checksum mismatch. Investigate the source and trusted digest. |
+| 2 | Invalid input or operational failure. Check paths, permissions and whether the destination already exists. |
 
-The backup shares a disk with the source. This exercise tests file recovery and cannot demonstrate recovery from a lost disk.
+## Check a VM after recovery
 
-## VM rollback
+The [Go client](vsphere/main.go) reads one VM from vCenter through [govmomi](https://github.com/vmware/govmomi/tree/v0.56.2). Capture a baseline **before** a planned change. After you recover the VM through your normal process, run verification against that same baseline. The client has no rollback or reconfiguration command.
 
-Use **Go 1.25+**. The first run downloads the [pinned dependencies](vsphere/go.mod). The [program](vsphere/main.go) starts a temporary [govmomi VPX simulator](https://github.com/vmware/govmomi/tree/v0.56.2/simulator) on loopback. It requires no vCenter address, credentials or guest OS image.
+Use a read-only account with visibility of the VM, its parent inventory and the requested configuration. The client requires HTTPS with a trusted certificate and the exact `/sdk` endpoint. Use a full inventory path containing `/vm/`, including the datacenter and any folders. Wildcards, templates and direct ESXi connections are unsupported.
 
-```sh
-go -C vsphere test -count=1 -v ./...
-go -C vsphere run .
+### Build once
+
+From the repository root in PowerShell 7.4 or later, with Go 1.25 or later installed, run the following commands. The build downloads the [pinned modules](vsphere/go.mod).
+
+```powershell
+Push-Location ./vsphere
+try {
+    $exe = $IsWindows ? 'venue-check.exe' : 'venue-check'
+    go build -o $exe .
+    if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+    $check = Join-Path $PWD.Path $exe
+} finally {
+    Pop-Location
+}
 ```
 
-Expect five passing tests followed by JSON with `"ok": true`. Compare your output with [the recorded run](vsphere/example.json).
+### Capture, then verify
 
-| JSON field | vCPUs | Memory (MB) |
-| --- | ---: | ---: |
-| `baseline` | 2 | 4096 |
-| `changed` | 4 | 8192 |
-| `after_snapshot_revert` | 4 | 8192 |
-| `restored` | 2 | 4096 |
+Use a local terminal on a trusted computer. Choose a new JSON filename in an existing private directory outside this repository. The baseline contains infrastructure identifiers. Keep it private and protected against edits.
 
-**Why are the middle rows identical?** In govmomi v0.56.2, the snapshot revert task finishes but the simulated VM keeps the resized hardware. The program records that observation, calls `Reconfigure` and reads both settings again. The report credits `explicit_reconfigure` for restoring the resources.
+```powershell
+$env:VCENTER_URL = Read-Host 'Trusted vCenter HTTPS URL ending in /sdk'
+$env:VCENTER_USERNAME = Read-Host 'Read-only vCenter username'
+$vm = Read-Host 'Absolute VM inventory path'
+$baseline = Read-Host 'Absolute path to the baseline JSON file'
 
-Check `snapshot.removal_verified` and `vm_removal_verified` as well. Both should be `true`. Any mismatch or cleanup error makes the program exit unsuccessfully. The Windows Server guest identifier is metadata. The simulator never boots Windows.
+function Invoke-VenueCheck {
+    param([ValidateSet('capture', 'verify')][string]$Mode)
+    try {
+        $env:VCENTER_PASSWORD = Read-Host 'vCenter password' -MaskInput
+        & $check $Mode -vm $vm -baseline $baseline
+    } finally {
+        Remove-Item Env:VCENTER_PASSWORD -ErrorAction SilentlyContinue
+    }
+}
 
-## How the checks catch mistakes
+Invoke-VenueCheck capture
+```
 
-- The [lifecycle test](vsphere/main_test.go) runs with different resource values from the CLI example. Replaying the saved output would fail.
-- The [snapshot tests](vsphere/revert_test.go) check the order of the actual SDK requests and the identity of the snapshot. One test restores CPU but leaves memory doubled. It requires a rollback error and successful cleanup.
-- The [workflow](.github/workflows/recovery.yml) runs the PowerShell drill on Windows Server 2022 and the VM drill on Ubuntu. The Linux job checks the module, runs `go vet` and the tests, then compares the JSON with the recorded example. If a dependency update changes that result, inspect the intermediate settings before updating the example.
+Capture refuses to overwrite an existing file. Save the baseline until the recovery check is complete. Run the next command **after** recovery in the same shell. If you start a new session, set `$check` to the built executable and repeat the setup above without the capture command.
+
+```powershell
+Invoke-VenueCheck verify
+$LASTEXITCODE
+```
+
+| Exit | JSON status | What to do |
+| ---: | --- | --- |
+| 0 | `ok` | Capture wrote a baseline, or verification found no differences. |
+| 1 | `drift` | Review the listed changes to guest OS identifier, vCPU count, memory or power state. |
+| 2 | `error` | Check the input, vCenter connection, permissions and identity. The check is inconclusive. |
+
+A changed inventory path, vCenter instance UUID or VM instance UUID prevents comparison. A restore into a new VM may therefore need a separate review. Matching settings alone cannot establish that the guest boots, the data is current or the application is serving traffic.
+
+## Run the checks
+
+```powershell
+pwsh -NoProfile -File ./windows/Test-Restore.ps1
+go -C vsphere vet ./...
+go -C vsphere test -count=1 ./...
+```
+
+[GitHub Actions](.github/workflows/recovery.yml) restores the calendar on Windows Server and Ubuntu. The Go tests cover command validation, baseline handling, identity checks and change detection offline. A live end-to-end check requires your own vCenter and a baseline from the same VM.

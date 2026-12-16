@@ -1,244 +1,266 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"flag"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/vmware/govmomi"
 	"github.com/vmware/govmomi/find"
 	"github.com/vmware/govmomi/object"
-	"github.com/vmware/govmomi/simulator"
+	"github.com/vmware/govmomi/session"
 	"github.com/vmware/govmomi/vim25"
 	"github.com/vmware/govmomi/vim25/mo"
+	"github.com/vmware/govmomi/vim25/soap"
 	"github.com/vmware/govmomi/vim25/types"
 )
 
-const (
-	guest      = string(types.VirtualMachineGuestOsIdentifierWindows2019srvNext_64Guest) // Windows Server 2022
-	checkpoint = "before-resize"
-)
-
-type resources struct {
-	CPU int32 `json:"vcpu"`
-	RAM int32 `json:"memory_mb"`
+type baseline struct {
+	Path, Center, Instance, Guest string
+	CPU, Memory                   int32
+	Power                         types.VirtualMachinePowerState
 }
 
-func (r resources) spec() types.VirtualMachineConfigSpec {
-	return types.VirtualMachineConfigSpec{NumCPUs: r.CPU, MemoryMB: int64(r.RAM)}
+// Use the same exact keys for writing and decoding.
+func (b *baseline) fields() map[string]any {
+	return map[string]any{
+		"inventoryPath": &b.Path, "vcenterInstanceUuid": &b.Center,
+		"instanceUuid": &b.Instance, "guestId": &b.Guest,
+		"numCPU": &b.CPU, "memoryMB": &b.Memory, "powerState": &b.Power,
+	}
 }
 
-func (r resources) check(stage string, want resources) error {
-	if r != want {
-		return fmt.Errorf("%s mismatch: read %+v, expected %+v", stage, r, want)
+var uuidPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+func validUUID(s string) bool {
+	return uuidPattern.MatchString(s) && s != "00000000-0000-0000-0000-000000000000"
+}
+
+func validPath(s string) bool {
+	return utf8.ValidString(s) && path.IsAbs(s) && path.Clean(s) == s &&
+		strings.Contains(s[1:], "/vm/") && !strings.ContainsAny(s, `*?[]\`) &&
+		!strings.Contains(s+"/", "/.../") &&
+		strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func (b baseline) valid() bool {
+	return validPath(b.Path) && validUUID(b.Center) && validUUID(b.Instance) &&
+		b.Guest != "" && strings.TrimSpace(b.Guest) == b.Guest &&
+		strings.IndexFunc(b.Guest, unicode.IsControl) < 0 &&
+		b.CPU > 0 && b.Memory > 0 && slices.Contains(b.Power.Values(), b.Power)
+}
+
+const maxSize = 64 << 10
+
+func readBaseline(name string) (baseline, error) {
+	var b baseline
+	f, err := os.Open(name)
+	if err != nil {
+		return b, errors.New("cannot open baseline")
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	invalid := errors.New("invalid or incomplete baseline")
+	if err != nil || len(data) > maxSize || !utf8.Valid(data) || !decodeFields(data, b.fields()) || !b.valid() {
+		return b, invalid
+	}
+	return b, nil
+}
+
+func decodeFields(data []byte, fields map[string]any) bool {
+	d := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return false
+	}
+	for d.More() {
+		tok, err := d.Token()
+		key, ok := tok.(string)
+		if err != nil || !ok || fields[key] == nil || d.Decode(fields[key]) != nil {
+			return false
+		}
+		delete(fields, key) // Reject duplicates, including escaped spellings.
+	}
+	tok, err := d.Token()
+	return err == nil && tok == json.Delim('}') && len(fields) == 0 && d.Decode(new(any)) == io.EOF
+}
+
+func writeBaseline(name string, b baseline) error {
+	data, err := json.MarshalIndent(b.fields(), "", "  ")
+	if err != nil || !b.valid() || len(data)+1 > maxSize {
+		return errors.New("cannot encode baseline")
+	}
+	return writeExclusive(name, append(data, '\n'))
+}
+
+func writeExclusive(name string, data []byte) error {
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return errors.New("cannot create baseline exclusively")
+	}
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		return errors.New("baseline write failed, discard incomplete file")
 	}
 	return nil
 }
 
-type report struct {
-	Backend     string     `json:"backend"`
-	Guest       string     `json:"guest_id"`
-	Baseline    *resources `json:"baseline"`
-	Changed     *resources `json:"changed"`
-	AfterRevert *resources `json:"after_snapshot_revert"`
-	Method      string     `json:"resource_restore_method"`
-	Restored    *resources `json:"restored"`
-	Snapshot    struct {
-		Name     string `json:"name"`
-		Created  bool   `json:"creation_verified"`
-		Reverted bool   `json:"revert_task_completed"`
-		Removed  bool   `json:"removal_verified"`
-	} `json:"snapshot"`
-	Destroyed bool   `json:"vm_removal_verified"`
-	Error     string `json:"error"`
-	OK        bool   `json:"ok"`
+func endpoint(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		u.EscapedPath() != "/sdk" || strings.ContainsAny(raw, "?#") || strings.HasSuffix(u.Host, ":") {
+		return nil, errors.New("VCENTER_URL must be an HTTPS /sdk URL without credentials, query or fragment")
+	}
+	if u.Port() != "" {
+		if p, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || p == 0 {
+			return nil, errors.New("invalid vCenter port")
+		}
+	}
+	return u, nil
 }
 
-func run(initial, target resources) report {
-	r := report{Backend: "govmomi simulator.VPX"}
-	r.Snapshot.Name = checkpoint
-	if initial.CPU <= 0 || initial.RAM <= 0 || target.CPU <= 0 || target.RAM <= 0 || initial == target {
-		r.Error = "CPU and memory must be positive and the resize must change resources"
-		return r
-	}
-	// Run owns the ephemeral loopback listener, client and generated inventory.
-	model := simulator.VPX()
-	model.Cluster, model.Machine = 0, 0
-	err := model.Run(func(ctx context.Context, c *vim25.Client) error {
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		return r.exercise(ctx, c, initial, target)
-	})
+func live(vmPath string) (b baseline, err error) {
+	u, err := endpoint(os.Getenv("VCENTER_URL"))
 	if err != nil {
-		r.Error = err.Error()
+		return b, err
 	}
-	r.OK = err == nil
-	return r
-}
-
-func (r *report) exercise(ctx context.Context, c *vim25.Client, initial, target resources) (err error) {
-	f := find.NewFinder(c)
-	dc, err := f.DefaultDatacenter(ctx)
-	if err != nil {
-		return err
-	}
-	f.SetDatacenter(dc)
-	folder, err := f.DefaultFolder(ctx)
-	if err != nil {
-		return err
-	}
-	pool, err := f.DefaultResourcePool(ctx)
-	if err != nil {
-		return err
-	}
-	ds, err := f.DefaultDatastore(ctx)
-	if err != nil {
-		return err
+	user, pass := os.Getenv("VCENTER_USERNAME"), os.Getenv("VCENTER_PASSWORD")
+	if strings.TrimSpace(user) == "" || pass == "" {
+		return b, errors.New("VCENTER_USERNAME and VCENTER_PASSWORD are required")
 	}
 
-	spec := initial.spec()
-	spec.Name, spec.GuestId = "venue-windows-lab", guest
-	spec.Files = &types.VirtualMachineFileInfo{VmPathName: ds.Path("")}
-	task, err := folder.CreateVM(ctx, spec, pool, nil)
-	if err != nil {
-		return fmt.Errorf("create VM: %w", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	transport := soap.NewClient(u, false)
+	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client, err := vim25.NewClient(ctx, transport)
+	if err != nil || !client.IsVC() || !validUUID(client.ServiceContent.About.InstanceUuid) {
+		return b, errors.New("cannot establish verified vCenter identity")
 	}
-	info, err := task.WaitForResult(ctx)
-	if err != nil {
-		return fmt.Errorf("create VM task: %w", err)
-	}
-	ref, ok := info.Result.(types.ManagedObjectReference)
-	if !ok || ref.Type != "VirtualMachine" {
-		return errors.New("missing created VM reference")
-	}
-	vm := object.NewVirtualMachine(c, ref)
-	defer func() {
-		cleanupErr := destroy(ctx, vm, folder)
-		r.Destroyed = cleanupErr == nil
-		err = errors.Join(err, cleanupErr)
-	}()
-
-	read := func() (*resources, error) {
-		var state mo.VirtualMachine
-		fields := []string{"config.guestId", "config.hardware.numCPU", "config.hardware.memoryMB"}
-		if err := vm.Properties(ctx, ref, fields, &state); err != nil {
-			return nil, fmt.Errorf("read config: %w", err)
-		}
-		if state.Config == nil {
-			return nil, errors.New("missing VM configuration")
-		}
-		r.Guest = state.Config.GuestId
-		if r.Guest != guest {
-			return nil, fmt.Errorf("unexpected guest ID %q", r.Guest)
-		}
-		hw := state.Config.Hardware
-		return &resources{hw.NumCPU, hw.MemoryMB}, nil
-	}
-
-	if r.Baseline, err = read(); err != nil {
-		return err
-	}
-	if err := r.Baseline.check("baseline", initial); err != nil {
-		return err
-	}
-	if err := wait(ctx)(vm.CreateSnapshot(ctx, checkpoint, "", false, false)); err != nil {
-		return fmt.Errorf("create snapshot: %w", err)
+	c := &govmomi.Client{Client: client, SessionManager: session.NewManager(client)}
+	if c.Login(ctx, url.UserPassword(user, pass)) != nil {
+		return b, errors.New("vCenter login failed")
 	}
 	defer func() {
-		cleanupErr := removeSnapshot(ctx, vm)
-		r.Snapshot.Removed = cleanupErr == nil
-		err = errors.Join(err, cleanupErr)
+		out, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if c.Logout(out) != nil {
+			err = errors.New("vCenter logout failed")
+		}
 	}()
-	if _, err := vm.FindSnapshot(ctx, checkpoint); err != nil {
-		return fmt.Errorf("verify snapshot: %w", err)
-	}
-	r.Snapshot.Created = true
 
-	if err := wait(ctx)(vm.Reconfigure(ctx, target.spec())); err != nil {
-		return fmt.Errorf("resize: %w", err)
+	ref, err := object.NewSearchIndex(c.Client).FindByInventoryPath(ctx, vmPath)
+	vm, ok := ref.(*object.VirtualMachine)
+	if err != nil || !ok || vm == nil {
+		return b, errors.New("inventory lookup failed or target is not a VM")
 	}
-	if r.Changed, err = read(); err != nil {
-		return err
+	actual, err := find.InventoryPath(ctx, c.Client, vm.Reference())
+	if err != nil || actual != vmPath {
+		return b, errors.New("cannot confirm exact VM path")
 	}
-	if err := r.Changed.check("resize", target); err != nil {
-		return err
+	props := []string{"config.template", "config.instanceUuid", "config.guestId",
+		"config.hardware.numCPU", "config.hardware.memoryMB", "runtime.powerState"}
+	var objects []types.ObjectContent
+	var m mo.VirtualMachine
+	if c.RetrieveOne(ctx, vm.Reference(), props, &objects) != nil ||
+		len(objects) != 1 || len(objects[0].PropSet) != len(props) ||
+		mo.LoadObjectContent(objects, &m) != nil || m.Config == nil || m.Config.Template {
+		return b, errors.New("VM properties unavailable or target is a template")
 	}
-
-	if err := wait(ctx)(vm.RevertToSnapshot(ctx, checkpoint, true)); err != nil {
-		return fmt.Errorf("revert: %w", err)
+	cfg := m.Config
+	b = baseline{
+		Path: actual, Center: c.ServiceContent.About.InstanceUuid, Instance: cfg.InstanceUuid,
+		Guest: cfg.GuestId, CPU: cfg.Hardware.NumCPU, Memory: cfg.Hardware.MemoryMB,
+		Power: m.Runtime.PowerState,
 	}
-	r.Snapshot.Reverted = true
-	if r.AfterRevert, err = read(); err != nil {
-		return err
+	if !b.valid() {
+		return b, errors.New("invalid VM identity, configuration or power state")
 	}
-
-	// VPX can complete the revert task without restoring virtual hardware.
-	// Preserve that readback and credit only the operation that restored it.
-	if *r.AfterRevert == *r.Baseline {
-		r.Method = "snapshot_revert"
-		r.Restored = r.AfterRevert
-	} else {
-		r.Method = "explicit_reconfigure"
-		if err := wait(ctx)(vm.Reconfigure(ctx, r.Baseline.spec())); err != nil {
-			return fmt.Errorf("restore resources: %w", err)
-		}
-		if r.Restored, err = read(); err != nil {
-			return err
-		}
-	}
-	return r.Restored.check("rollback", *r.Baseline)
+	return b, nil
 }
 
-func wait(ctx context.Context) func(*object.Task, error) error {
-	return func(task *object.Task, err error) error {
+func compare(want, got baseline) ([]string, error) {
+	if want.Path != got.Path || want.Center != got.Center || want.Instance != got.Instance {
+		return nil, errors.New("baseline and live VM identities differ")
+	}
+	var drift []string
+	if want.Guest != got.Guest {
+		drift = append(drift, "guestId")
+	}
+	if want.CPU != got.CPU {
+		drift = append(drift, "hardware.numCPU")
+	}
+	if want.Memory != got.Memory {
+		drift = append(drift, "hardware.memoryMB")
+	}
+	if want.Power != got.Power {
+		drift = append(drift, "runtime.powerState")
+	}
+	return drift, nil
+}
+
+func run(args []string) ([]string, error) {
+	usage := errors.New("usage: capture|verify -vm /<datacenter>/vm/<name> -baseline <file>")
+	if len(args) == 0 || (args[0] != "capture" && args[0] != "verify") {
+		return nil, usage
+	}
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	vm := fs.String("vm", "", "absolute VM inventory path")
+	file := fs.String("baseline", "", "baseline JSON file")
+	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || !validPath(*vm) || strings.TrimSpace(*file) == "" {
+		return nil, usage
+	}
+
+	var want baseline
+	if args[0] == "verify" {
+		var err error
+		want, err = readBaseline(*file)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		return task.Wait(ctx)
+		if want.Path != *vm {
+			return nil, errors.New("baseline inventory path mismatch")
+		}
 	}
-}
-
-func removeSnapshot(ctx context.Context, vm *object.VirtualMachine) error {
-	if err := wait(ctx)(vm.RemoveSnapshot(ctx, checkpoint, false, nil)); err != nil {
-		return fmt.Errorf("remove snapshot: %w", err)
-	}
-	var state mo.VirtualMachine
-	if err := vm.Properties(ctx, vm.Reference(), []string{"snapshot", "rootSnapshot"}, &state); err != nil {
-		return fmt.Errorf("verify snapshot removal: %w", err)
-	}
-	if state.Snapshot != nil || len(state.RootSnapshot) != 0 {
-		return errors.New("snapshot still present")
-	}
-	return nil
-}
-
-func destroy(ctx context.Context, vm *object.VirtualMachine, folder *object.Folder) error {
-	if err := wait(ctx)(vm.Destroy(ctx)); err != nil {
-		return fmt.Errorf("destroy VM: %w", err)
-	}
-	children, err := folder.Children(ctx)
+	got, err := live(*vm)
 	if err != nil {
-		return fmt.Errorf("verify VM removal: %w", err)
+		return nil, err
 	}
-	for _, child := range children {
-		if child.Reference() == vm.Reference() {
-			return errors.New("VM still in inventory")
-		}
+	if args[0] == "capture" {
+		return nil, writeBaseline(*file, got)
 	}
-	return nil
+	return compare(want, got)
+}
+
+func report(out io.Writer, drift []string, err error) int {
+	result := map[string]any{"status": "ok"}
+	code := 0
+	if err != nil {
+		result["status"], result["error"], code = "error", err.Error(), 2
+	} else if len(drift) > 0 {
+		result["status"], result["drift"], code = "drift", drift, 1
+	}
+	if json.NewEncoder(out).Encode(result) != nil {
+		code = 2
+	}
+	return code
 }
 
 func main() {
-	r := run(resources{2, 4096}, resources{4, 8192})
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(r); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	if !r.OK {
-		os.Exit(1)
-	}
+	drift, err := run(os.Args[1:])
+	os.Exit(report(os.Stdout, drift, err))
 }

@@ -1,4 +1,4 @@
-name: Recovery drills
+name: Recovery checks
 on:
   push:
     branches: [main]
@@ -9,31 +9,38 @@ permissions:
   contents: read
 
 jobs:
-  schedule:
-    name: Windows Server 2022 / schedule restore
-    runs-on: windows-2022
+  restore:
+    name: File restore on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
     timeout-minutes: 8
     defaults:
       run:
         shell: pwsh
-        working-directory: windows
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify successful recovery and corrupt backup rejection
-        run: pwsh -NoProfile -File ./Test-RestoreDrill.ps1
-      - name: Show restored schedule and SHA-256 evidence
-        run: pwsh -NoProfile -File ./Invoke-RestoreDrill.ps1
-      - name: Show rejected backup and unchanged live file
+      - name: Recover the published concert calendar and independently verify it
         run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          pwsh -NoProfile -File ./Invoke-RestoreDrill.ps1 -CorruptBackup
-          if ($LASTEXITCODE -ne 1) { throw 'Expected rejection' }
-          exit 0
-  rollback:
-    name: VMware vCenter simulator / configuration rollback
-    runs-on: ubuntu-24.04
+          $hash = ((Get-Content -LiteralPath ./data/events.csv.sha256 -Raw) -split '\s+')[0]
+          $out = Join-Path $env:RUNNER_TEMP 'recovered-events.csv'
+          pwsh -NoProfile -NonInteractive -File ./windows/Restore-VenueFile.ps1 -Backup ./data/events.csv -ExpectedSha256 $hash -Destination $out
+          if ($LASTEXITCODE -ne 0) { throw 'Restore failed' }
+          if ((Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash -ne $hash) { throw 'Checksum mismatch' }
+          if (@(Import-Csv -LiteralPath $out).Count -ne 16) { throw 'Incomplete calendar' }
+      - name: Test verification, rejection and file preservation
+        run: pwsh -NoProfile -NonInteractive -File ./windows/Test-Restore.ps1
+  vsphere:
+    name: vCenter offline checks on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
     timeout-minutes: 10
     defaults:
       run:
@@ -49,8 +56,4 @@ jobs:
       - run: go mod download && go mod verify
       - run: go vet ./...
       - run: go test -count=1 -v ./...
-      - name: Compare the observed resource history with the saved example
-        run: |
-          go run . | tee "$RUNNER_TEMP/observed.json"
-          diff -u example.json "$RUNNER_TEMP/observed.json"
-        shell: bash
+      - run: go build .

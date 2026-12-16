@@ -1,0 +1,9 @@
+# Keep restore destinations, machine baselines and local builds out of Git.
+/private/
+/recovered/
+*.json
+*.exe
+/vsphere/vsphere
+/vsphere/venue-check
+.env
+.env.*
