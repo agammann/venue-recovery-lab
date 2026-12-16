@@ -3,7 +3,8 @@ package main
 import "testing"
 
 func TestLifecycle(t *testing.T) {
-	start, resized := resources{2, 4096}, resources{4, 8192}
+	// Use different sizes from the CLI so replaying example.json cannot pass.
+	start, resized := resources{1, 2048}, resources{3, 6144}
 	r := run(start, resized)
 	if !r.OK || r.Error != "" || r.Guest != "windows2019srvNext_64Guest" {
 		t.Fatalf("lab failed: %+v", r)

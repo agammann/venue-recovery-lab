@@ -52,5 +52,17 @@ foreach ($corrupt in $false, $true) {
         }
     }
 }
-'{"status":"passed","cases":2}'
+
+# Fail the final read after replacement without changing the drill or other cases.
+$json = & {
+    function ConvertFrom-Json { throw 'Simulated schedule parse failure' }
+    & $drill
+}
+$code = $LASTEXITCODE
+$failed = $json | ConvertFrom-Json
+if ($code -ne 2 -or $failed.status -cne 'error' -or $failed.finalHash -cne $original -or
+    $failed.restored -isnot [bool] -or $failed.restored) {
+    throw 'A failed final read must report an unconfirmed restore'
+}
+'{"status":"passed","cases":3}'
 exit 0

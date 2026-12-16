@@ -58,7 +58,6 @@ try {
         [IO.File]::Copy($backup, $stage)
         if ((Get-ScheduleHash $stage) -ne $result.originalHash) { throw 'Invalid candidate' }
         [IO.File]::Move($stage, $live, $true)
-        $result.restored = $true
 
         $result.finalHash = Get-ScheduleHash $live
         $show = [IO.File]::ReadAllText($live) | ConvertFrom-Json
@@ -80,5 +79,6 @@ try {
     }
 }
 if ($code -eq 2) { $result.status = 'error' }
+$result.restored = $code -eq 0
 $result | ConvertTo-Json -Compress
 exit $code

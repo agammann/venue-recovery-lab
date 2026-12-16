@@ -13,7 +13,7 @@ This lab runs two independent drills. The Windows job checks the actual file con
 
 ## 1. Recover the schedule
 
-From the repository root, run the following in PowerShell 7. The test script launches separate processes and compares their JSON and exit codes against independently computed expectations.
+From the repository root, run the following in PowerShell 7. The test compares the JSON and exit codes for a valid and a corrupted backup against independently computed expectations. It also forces a failure when parsing the restored file. The drill reports `restored: true` only after verification and cleanup both succeed.
 
 ```powershell
 pwsh -NoProfile -File ./windows/Test-RestoreDrill.ps1
@@ -56,4 +56,6 @@ The Windows Server guest identifier is metadata. The simulator never boots a gue
 
 ## Review a run
 
-Open [GitHub Actions](https://github.com/agammann/venue-recovery-lab/actions/workflows/recovery.yml) and select a run. The Windows log contains the two JSON results. The Linux job runs the [lifecycle, mismatch and input tests](vsphere/main_test.go) and compares its JSON output with the recorded example. If a simulator update changes revert behavior, inspect the intermediate values before updating that example.
+Open [GitHub Actions](https://github.com/agammann/venue-recovery-lab/actions/workflows/recovery.yml) and select a run. The Windows log contains the two JSON results. The Linux job compares the CLI output with the recorded example. The [lifecycle test](vsphere/main_test.go) uses different CPU and memory values so replaying that example cannot pass.
+
+The [snapshot tests](vsphere/revert_test.go) trace the SDK requests to the local simulator. They verify that the resize precedes the revert, the same snapshot is removed afterward, and a partial restore produces a rollback error even when the reconfiguration task completes. If a simulator update changes revert behavior, inspect the intermediate values before updating the example.
