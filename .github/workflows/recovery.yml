@@ -1,0 +1,56 @@
+name: Recovery drills
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  schedule:
+    name: Windows Server 2022 / schedule restore
+    runs-on: windows-2022
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify successful recovery and corrupt backup rejection
+        run: pwsh -NoProfile -File ./Test-RestoreDrill.ps1
+      - name: Show restored schedule and SHA-256 evidence
+        run: pwsh -NoProfile -File ./Invoke-RestoreDrill.ps1
+      - name: Show rejected backup and unchanged live file
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          pwsh -NoProfile -File ./Invoke-RestoreDrill.ps1 -CorruptBackup
+          if ($LASTEXITCODE -ne 1) { throw 'Expected rejection' }
+          exit 0
+  rollback:
+    name: VMware vCenter simulator / configuration rollback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: vsphere
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: vsphere/go.mod
+          cache-dependency-path: vsphere/go.sum
+      - run: go mod download && go mod verify
+      - run: go vet ./...
+      - run: go test -count=1 -v ./...
+      - name: Compare the observed resource history with the saved example
+        run: |
+          go run . | tee "$RUNNER_TEMP/observed.json"
+          diff -u example.json "$RUNNER_TEMP/observed.json"
+        shell: bash
