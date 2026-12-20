@@ -79,7 +79,14 @@ function Invoke-VenueRestore {
         if (!$result -and $restore) {
             $problem = 'Cannot stage the copy. Check permissions and free space.'
             $candidate = [IO.Path]::Combine($folder, ".restore-$([guid]::NewGuid()).tmp")
-            $output = [IO.File]::Open($candidate, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            $options = [IO.FileStreamOptions]::new()
+            $options.Mode = [IO.FileMode]::CreateNew
+            $options.Access = [IO.FileAccess]::Write
+            $options.Share = [IO.FileShare]::None
+            if (!$IsWindows) {
+                $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+            }
+            $output = [IO.File]::Open($candidate, $options)
             $stage = $candidate  # Only a successful CreateNew confers ownership.
             try {
                 $reader = [IO.File]::OpenRead($source)

@@ -40,7 +40,7 @@ $target = Read-Host 'New filename in an existing private directory'
 pwsh -NoProfile -File ./windows/Restore-VenueFile.ps1 -Backup $backup -ExpectedSha256 $hash -Destination $target
 ```
 
-The [file tool](windows/Restore-VenueFile.ps1) checks the source, verifies a staged copy in the destination directory, moves it into place without overwriting existing files, and verifies the final file. Use a regular file as the backup and a private directory you control outside the checkout as the destination. The tool rejects symbolic links and reparse points as backup files. If the final check fails after publication, it leaves the new file for inspection. Inspect the recovered file with its application before returning it to service. The check covers file contents only. It cannot recover permissions, prove a database is consistent or replace an off-site backup.
+The [file tool](windows/Restore-VenueFile.ps1) checks the source, verifies a staged copy in the destination directory, moves it into place without overwriting existing files, and verifies the final file. Use a regular file as the backup and a private directory you control outside the checkout as the destination. The tool rejects symbolic links and reparse points as backup files. If the final check fails after publication, it leaves the new file for inspection. Inspect the recovered file with its application before returning it to service. On Unix, the staged and published copy defaults to owner-only access (0600), subject to the process umask. The check covers file contents only. It cannot recover permissions, prove a database is consistent or replace an off-site backup.
 
 | Exit | Meaning |
 | ---: | --- |

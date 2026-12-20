@@ -102,7 +102,14 @@ try {
     $null = [IO.Directory]::CreateDirectory($folder)
     $copy = Join-Path $folder 'input [1]'
     [IO.File]::Copy($source, $copy, $false)
+    if (!$IsWindows) {
+        $private = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+        [IO.File]::SetUnixFileMode($copy, $private)
+    }
     Test-Run 'literal relative paths' 0 restored -Digest $hash -Relative
+    if (!$IsWindows -and [IO.File]::GetUnixFileMode((Join-Path $folder 'output [2]')) -ne $private) {
+        throw 'Restored file must be owner-only.'
+    }
     if ((Get-Digest (Join-Path $folder 'output [2]')) -ne $hash -or (Get-Digest $copy) -ne $hash) {
         throw 'Relative file contents changed.'
     }
