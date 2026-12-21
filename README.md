@@ -2,6 +2,8 @@
 
 [![Recovery checks](https://github.com/agammann/venue-recovery-lab/actions/workflows/recovery.yml/badge.svg?branch=main)](https://github.com/agammann/venue-recovery-lab/actions/workflows/recovery.yml)
 
+Can you trust a recovered concert calendar? The [restore check](windows/Test-Restore.ps1) compares the [16 concert listings](data/events.csv) with their [saved checksum](data/events.csv.sha256). Change a single byte and the check stops before writing a new copy.
+
 | Task | What you need | Result |
 | --- | --- | --- |
 | [Verify or recover a file](#recover-your-own-file) | PowerShell 7.4+, a backup and a trusted SHA-256 | Check the backup or write a verified copy to a new path. |
