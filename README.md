@@ -2,7 +2,7 @@
 
 [![Recovery checks](https://github.com/agammann/venue-recovery-lab/actions/workflows/recovery.yml/badge.svg?branch=main)](https://github.com/agammann/venue-recovery-lab/actions/workflows/recovery.yml)
 
-Can you trust a recovered concert calendar? The [restore check](windows/Test-Restore.ps1) compares the [16 concert listings](data/events.csv) with their [saved checksum](data/events.csv.sha256). Change a single byte and the check stops before writing a new copy.
+Can you trust a recovered concert calendar? The [sample restore](#try-a-file-restore) compares the [16 concert listings](data/events.csv) with their [saved checksum](data/events.csv.sha256). Change a single byte and the [restore script](windows/Restore-VenueFile.ps1) stops before writing a new copy.
 
 | Task | What you need | Result |
 | --- | --- | --- |
