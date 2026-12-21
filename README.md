@@ -4,6 +4,8 @@
 
 Can you trust a recovered concert calendar? The [sample restore](#try-a-file-restore) compares the [16 concert listings](data/events.csv) with their [saved checksum](data/events.csv.sha256). Change a single byte and the [restore script](windows/Restore-VenueFile.ps1) stops before writing a new copy.
 
+**[Try a calendar recovery](https://project-demos.alx21.chatgpt.site/venue-recovery-lab/)** · [Demo source](https://github.com/agammann/venue-recovery-lab/blob/main/docs/try-it.html)
+
 | Task | What you need | Result |
 | --- | --- | --- |
 | [Verify or recover a file](#recover-your-own-file) | PowerShell 7.4+, a backup and a trusted SHA-256 | Check the backup or write a verified copy to a new path. |

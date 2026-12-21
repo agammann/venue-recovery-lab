@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calendar restore · Venue recovery checks</title>
+<style>
+* { box-sizing:border-box }
+:root { --ink:#153c32; --rust:#a03620; --rule:#bec8ba; --paper:#f7f5ec; --mono:ui-monospace,"Liberation Mono",monospace }
+body { margin:0 auto; width:min(1100px,92%); background:var(--paper); color:var(--ink); font:16px/1.45 Arial,sans-serif }
+header,footer,.line,.brand,.actions { display:flex; align-items:center; justify-content:space-between; gap:12px }
+header { padding:20px 0; border-bottom:2px solid }
+.brand { font-size:19px; letter-spacing:-.5px; gap:9px }
+a { color:inherit; text-underline-offset:4px }
+button,select { font:inherit; color:inherit; cursor:pointer; background:none; border:1px solid; padding:9px 15px; border-radius:4px }
+button { font-weight:bold }
+button:hover,select:hover { background:#dae6d8 }
+:focus-visible { outline:3px solid #ca571b; outline-offset:3px }
+h1,h2,p { margin:0 }
+h1,h2,#artist { font-family:Georgia,"Times New Roman",serif; font-weight:normal; letter-spacing:-.04em; line-height:1.04 }
+h1 { font-size:clamp(38px,5vw,64px) }
+.intro { margin:32px 0 24px; align-items:end }
+.intro p { margin-top:10px }
+.grid { display:grid; grid-template-columns:1fr 1fr; border:1px solid #9cab9f; background:#fffef8 }
+aside { padding:30px; background:var(--ink); color:var(--paper); display:flex; flex-direction:column; justify-content:center; gap:20px }
+.label,small { font:600 14px/1.4 var(--mono); letter-spacing:.06em; text-transform:uppercase }
+.ticket { background:#f3e8c9; color:var(--ink); position:relative; overflow:hidden; border-radius:7px }
+.ticket::before,.ticket::after { content:""; position:absolute; width:10px; height:20px; background:var(--ink); top:45px }
+.ticket::before { left:0; border-radius:0 10px 10px 0 }
+.ticket::after { right:0; border-radius:10px 0 0 10px }
+.ticket .line { padding:0 22px; height:56px; border-bottom:2px dashed #928f75 }
+.show { display:flex; gap:22px; align-items:center; padding:24px 20px }
+#artist { font-size:clamp(25px,3vw,38px); overflow-wrap:anywhere }
+.date { text-align:center; border-right:1px solid #a29d82; padding-right:19px }
+#day { font:bold 46px/1 Georgia,serif; display:block; min-width:2ch }
+.changed #day,.changed #current { color:var(--rust) }
+.changed #day { background:#ffcfac }
+#byte { font:16px/1.45 var(--mono); margin-top:7px }
+#change { color:var(--ink); background:#f1c368; border:0; padding:13px 18px }
+#change:hover { background:#ffe3a0 }
+aside :focus-visible { outline-color:#ffcf6e }
+.result { padding:26px 30px; min-width:0 }
+select { font-size:16px; max-width:100%; padding:8px }
+#decision { font-size:34px; margin:19px 0 8px }
+#decision.bad { color:var(--rust) }
+#why { min-height:3em }
+.hashes { display:grid; gap:16px; border-top:1px solid var(--rule); padding-top:17px; margin-top:17px }
+code { font:16px/1.28 var(--mono); display:block; overflow-wrap:anywhere; max-width:32ch }
+.hashes>div { display:flex; align-items:center; gap:12px; justify-content:space-between }
+.bar { width:24%; height:54px; color:inherit; flex-shrink:0 }
+#calendar { margin:28px 0 15px; flex-wrap:wrap; gap:6px }
+h2 { font-size:32px }
+#list { display:grid; grid-template-columns:1fr 1fr; column-gap:32px }
+#list button { border:0; border-radius:0; border-top:1px solid var(--rule); display:grid; text-align:left; grid-template-columns:7.4em 1fr; padding:11px }
+#list span { font:16px/1.45 var(--mono) }
+#list [aria-pressed=true] { background:#dce7d9; box-shadow:inset 4px 0 var(--ink) }
+.changed #list [aria-pressed=true] { background:#ffe3c9; color:var(--rust); box-shadow:inset 4px 0 }
+footer { margin:24px 0; border-top:2px solid; padding-top:20px; flex-wrap:wrap }
+footer p { max-width:64ch }
+@media(max-width:970px) {
+ .bar { display:none }
+ aside,.result { padding:20px }
+ .show { gap:12px; padding:20px 14px }
+}
+@media(max-width:800px) {
+ .grid,#list { grid-template-columns:1fr }
+ .intro { align-items:center; display:grid; grid-template-columns:1fr auto; gap:9px }
+ .intro div { display:contents }
+ .intro p { grid-row:2; grid-column:span 2; margin:0 }
+ #reset { padding:8px 10px }
+
+ .brand { font-size:16px }
+ h1 { font-size:clamp(27px,8vw,39px) }
+ aside { gap:10px }
+ .show { padding-block:12px }
+ .ticket .line { height:42px }
+ .ticket::before,.ticket::after { top:31px }
+ #byte { margin-top:2px }
+ .date { line-height:1.18 }
+ #day { font-size:38px }
+ .intro { margin:14px 0 12px; gap:6px }
+ header { padding:12px 0 }
+ .ticket .line { padding:0 16px }
+ .actions { flex-wrap:wrap; gap:8px }
+ #change { padding:11px 13px }
+ .result,aside { padding:13px 16px }
+ .result .line { flex-wrap:wrap; gap:5px }
+ #decision { margin:12px 0 6px; font-size:30px }
+ #why { min-height:0 }
+ .hashes { gap:6px; margin-top:9px; padding-top:9px }
+ .hashes>div { display:block }
+ code { font-size:clamp(14px,4.1vw,16px) }
+ .date { padding-right:12px }
+ .result .line small { letter-spacing:0 }
+}
+</style>
+</head>
+<body>
+<header>
+  <strong class="brand"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+    <path d="M2 4h26v22H2zM2 11h26M9 1v6m12-6v6M9 18l4 4 8-8" fill="none" stroke="currentColor" stroke-width="2.5"/>
+  </svg>Venue recovery checks</strong>
+  <a href="https://github.com/agammann/venue-recovery-lab">GitHub</a>
+</header>
+<main>
+  <div class="line intro">
+    <div><h1>Calendar restore</h1><p>16 historical concerts · Simulated restore with embedded data. No file access.</p></div>
+    <button id="reset">Reset</button>
+  </div>
+  <div class="grid">
+    <aside aria-label="Calendar entry">
+      <div class="line label"><span>events.csv</span><span id="size"></span></div>
+      <div class="ticket">
+        <div class="line label"><span>Spokane Arena</span><span id="number"></span></div>
+        <div class="show">
+          <div class="date label"><span id="month"></span><strong id="day"></strong>2015</div>
+          <div id="artist"></div>
+        </div>
+      </div>
+      <div><div class="label" id="offset"></div><div id="byte"></div></div>
+      <div class="actions"><button id="change">Change one byte</button><a href="#calendar">Pick a concert</a></div>
+    </aside>
+    <section class="result" aria-label="Check result">
+      <div class="line">
+        <select id="mode" aria-label="Restore scenario">
+          <option value="new">Restore to new name</option>
+          <option value="verify">Verify only</option>
+          <option value="exists">Name already taken</option>
+        </select>
+        <small id="exit"></small>
+      </div>
+      <div role="status" aria-live="polite" aria-atomic="true">
+        <h2 id="decision"></h2><p id="why"></p>
+      </div>
+      <div class="hashes">
+        <div><div><small>Saved SHA-256</small><code id="saved"></code></div><svg class="bar" viewBox="0 0 128 50" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+        <div id="current"><div><small id="label">Computed SHA-256</small><code id="digest"></code></div><svg class="bar" viewBox="0 0 128 50" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+      </div>
+    </section>
+  </div>
+  <div class="line" id="calendar"><h2>Concert listings</h2><p>Select a date to move the test to that listing.</p></div>
+  <div id="list"></div>
+</main>
+<footer>
+  <p>Keep the trusted checksum separately. Someone who can replace both the calendar and its checksum can make them agree.</p>
+  <a href="https://github.com/agammann/venue-recovery-lab/blob/5cc77d424acf209df39828a402c6231e8b7809dd/data/events.csv">Calendar</a>
+  <a href="https://github.com/agammann/venue-recovery-lab/blob/5cc77d424acf209df39828a402c6231e8b7809dd/data/events.csv.sha256">Checksum</a>
+  <a href="https://github.com/agammann/venue-recovery-lab/blob/5cc77d424acf209df39828a402c6231e8b7809dd/windows/Restore-VenueFile.ps1">Restore script</a>
+</footer>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+// Literal calendar from data/events.csv, including its final LF.
+const csv = `event_date,event_name
+2015-01-29,Eric Church
+2015-02-12,Miranda Lambert
+2015-03-15,Rock & Worship RS
+2015-04-24,Jason Aldean
+2015-04-27,Volbeat
+2015-05-15,Luke Bryan
+2015-05-29,The Eagles
+2015-06-13,Theresa Caputo
+2015-09-03,Tim McGraw
+2015-09-12,Shania Twain
+2015-09-13,Five Finger Death Punch
+2015-09-30,Def Leppard/Styx/Tesla
+2015-10-02,Neil Young
+2015-10-20,Slipknot
+2015-11-15,Winter Jam
+2015-11-27,Trans-Siberian Orchestra
+`;
+const expected = "274c11551b2bfbd5b1e1045dc2c972767123c72f480992821d16d0a2b53aa69e";
+const original = new TextEncoder().encode(csv);
+const rows = csv.trimEnd().split("\n").slice(1).map(line => line.split(","));
+const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+let selected = 0, changed = false, version = 0;
+const mode = byId("mode");
+const buttons = rows.map(([date, artist], index) => {
+  const button = document.createElement("button");
+  button.append(document.createElement("span"), artist);
+  button.onclick = () => {
+    selected = index;
+    render();
+    byId("change").focus();
+    byId("change").scrollIntoView({block:"center"});
+  };
+  byId("list").append(button);
+  return button;
+});
+
+// Each column shows the four bits of one hex digit, high bit first.
+function showHash(id, hex) {
+  byId(id).textContent = hex;
+  const svg = byId(id).parentNode.nextElementSibling;
+  svg.replaceChildren();
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  let d = "";
+  [...hex].forEach((digit, i) => {
+    for (let j = 0; j < 4; j++) {
+      if (parseInt(digit, 16) & (8 >> j)) d += "M" + i*2 + " " + j*12.5 + "h1.65v12h-1.65Z";
+    }
+  });
+  path.setAttribute("d", d);
+  path.setAttribute("fill", "currentColor");
+  svg.append(path);
+}
+
+function result(status, code, title, reason) {
+  byId("exit").textContent = status + " · " + code;
+  byId("exit").setAttribute("aria-label", status + ", exit code " + code);
+  byId("decision").classList.toggle("bad", code !== 0);
+  byId("decision").textContent = title;
+  byId("why").textContent = reason;
+}
+
+async function render() {
+  const request = ++version;
+  const [date, artist] = rows[selected];
+  // Reduce a nonzero day digit, keeping every date valid, including Sep 30.
+  const position = date.endsWith("0") ? 8 : 9;
+  const offset = csv.indexOf(date) + position;
+  const bytes = original.slice();
+  if (changed) bytes[offset]--;
+  const digit = String.fromCharCode(bytes[offset]);
+  const active = date.slice(0,position) + digit + date.slice(position+1);
+  document.body.classList.toggle("changed", changed);
+  buttons.forEach((button,i) => {
+    button.firstChild.textContent = i === selected ? active : rows[i][0];
+    button.setAttribute("aria-pressed", i === selected);
+  });
+  byId("size").textContent = bytes.length + " bytes";
+  byId("artist").textContent = artist;
+  byId("day").textContent = active.slice(-2);
+  byId("month").textContent = months[Number(date.slice(5,7))-1];
+  byId("number").textContent = String(selected+1).padStart(2,"0") + " / 16";
+  byId("offset").textContent = "Byte offset " + offset + " · " + (changed ? "1 changed" : "Original");
+  byId("byte").textContent = date + (changed ? " → " + active : " · UTF-8") +
+    "  (0x" + bytes[offset].toString(16) + ")";
+  byId("change").textContent = changed ? "Undo change" : "Change one byte";
+  showHash("digest", "");
+  if (mode.value === "exists") {
+    byId("label").textContent = "Backup check skipped";
+    return result("error", 2, "Name already taken", "The script checks the destination first. It refuses to overwrite an existing file.");
+  }
+  byId("label").textContent = "Computed SHA-256";
+  byId("exit").textContent = "";
+  byId("decision").textContent = "Checking backup…";
+  byId("why").textContent = "";
+  try {
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    if (request !== version) return;
+    const hex = Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2,"0")).join("");
+    showHash("digest", hex);
+    if (hex !== expected) {
+      result("mismatch", 1, mode.value === "new" ? "Restore blocked" : "Verification failed",
+        "The saved SHA-256 differs. The script stops before writing even a temporary copy.");
+    } else if (mode.value === "verify") {
+      result("verified", 0, "Checksum matches", "With no destination, the script finishes here. It never stages a copy.");
+    } else {
+      result("restored", 0, "Restore allowed", "Hashes match. The script would check a staged copy and verify it again after publishing.");
+    }
+  } catch {
+    if (request === version) result("error", 2, "Check unavailable", "Open locally or over HTTPS in a browser with Web Crypto.");
+  }
+}
+showHash("saved", expected);
+byId("change").onclick = () => { changed = !changed; render(); };
+mode.onchange = render;
+byId("reset").onclick = () => { selected = 0; changed = false; mode.value = "new"; render(); };
+render();
+</script>
+</body>
+</html>
