@@ -122,6 +122,7 @@ footer p { max-width:64ch }
     </aside>
     <section class="result" aria-label="Check result">
       <div class="line">
+        <label>Backup <select id="backup"><option value="good">Original intact copy</option><option value="bad">Altered copy</option><option value="old">Incomplete copy</option></select></label>
         <select id="mode" aria-label="Restore scenario">
           <option value="new">Restore to new name</option>
           <option value="verify">Verify only</option>
@@ -174,7 +175,7 @@ const original = new TextEncoder().encode(csv);
 const rows = csv.trimEnd().split("\n").slice(1).map(line => line.split(","));
 const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 let selected = 0, changed = false, version = 0;
-const mode = byId("mode");
+const mode = byId("mode"), backup = byId("backup");
 const buttons = rows.map(([date, artist], index) => {
   const button = document.createElement("button");
   button.append(document.createElement("span"), artist);
@@ -219,9 +220,11 @@ async function render() {
   // Reduce a nonzero day digit, keeping every date valid, including Sep 30.
   const position = date.endsWith("0") ? 8 : 9;
   const offset = csv.indexOf(date) + position;
-  const bytes = original.slice();
-  if (changed) bytes[offset]--;
-  const digit = String.fromCharCode(bytes[offset]);
+  const source = original.slice();
+  if (backup.value === 'bad') source[offset]--;
+  const bytes = backup.value === 'old' ? source.slice(0,source.lastIndexOf(10,source.length-2)+1) : source;
+  if (changed && offset < bytes.length) bytes[offset] ^= 1;
+  const digit = offset >= bytes.length ? '?' : String.fromCharCode(bytes[offset]);
   const active = date.slice(0,position) + digit + date.slice(position+1);
   document.body.classList.toggle("changed", changed);
   buttons.forEach((button,i) => {
@@ -234,9 +237,10 @@ async function render() {
   byId("month").textContent = months[Number(date.slice(5,7))-1];
   byId("number").textContent = String(selected+1).padStart(2,"0") + " / 16";
   byId("offset").textContent = "Byte offset " + offset + " · " + (changed ? "1 changed" : "Original");
-  byId("byte").textContent = date + (changed ? " → " + active : " · UTF-8") +
-    "  (0x" + bytes[offset].toString(16) + ")";
+  byId("byte").textContent = date + (digit !== date[position] ? " → " + active : " · UTF-8") +
+    (offset < bytes.length ? " (0x" + bytes[offset].toString(16) + ")" : " · entry missing");
   byId("change").textContent = changed ? "Undo change" : "Change one byte";
+  byId("change").disabled = offset >= bytes.length;
   showHash("digest", "");
   if (mode.value === "exists") {
     byId("label").textContent = "Backup check skipped";
@@ -266,7 +270,8 @@ async function render() {
 showHash("saved", expected);
 byId("change").onclick = () => { changed = !changed; render(); };
 mode.onchange = render;
-byId("reset").onclick = () => { selected = 0; changed = false; mode.value = "new"; render(); };
+backup.onchange = () => { changed = false; render(); };
+byId("reset").onclick = () => { selected = 0; changed = false; mode.value = "new"; backup.value = "good"; render(); };
 render();
 </script>
 </body>
