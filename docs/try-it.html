@@ -221,9 +221,12 @@ async function render() {
   const position = date.endsWith("0") ? 8 : 9;
   const offset = csv.indexOf(date) + position;
   const source = original.slice();
-  if (backup.value === 'bad') source[offset]--;
+  if (backup.value === 'bad') source[csv.indexOf(rows[0][0]) + 9]--;
   const bytes = backup.value === 'old' ? source.slice(0,source.lastIndexOf(10,source.length-2)+1) : source;
-  if (changed && offset < bytes.length) bytes[offset] ^= 1;
+  if (changed && offset < bytes.length) {
+    const prior = bytes[offset];
+    bytes[offset] = prior === original[offset] ? prior - 1 : prior + 2;
+  }
   const digit = offset >= bytes.length ? '?' : String.fromCharCode(bytes[offset]);
   const active = date.slice(0,position) + digit + date.slice(position+1);
   document.body.classList.toggle("changed", changed);
@@ -236,7 +239,7 @@ async function render() {
   byId("day").textContent = active.slice(-2);
   byId("month").textContent = months[Number(date.slice(5,7))-1];
   byId("number").textContent = String(selected+1).padStart(2,"0") + " / 16";
-  byId("offset").textContent = "Byte offset " + offset + " · " + (changed ? "1 changed" : "Original");
+  byId("offset").textContent = "Byte offset " + offset + " · " + (offset >= bytes.length ? "Missing" : changed ? "Sample edit" : backup.value === "bad" && bytes[offset] !== original[offset] ? "Altered backup" : "Original");
   byId("byte").textContent = date + (digit !== date[position] ? " → " + active : " · UTF-8") +
     (offset < bytes.length ? " (0x" + bytes[offset].toString(16) + ")" : " · entry missing");
   byId("change").textContent = changed ? "Undo change" : "Change one byte";
